@@ -1,0 +1,60 @@
+
+name: DevSecOps - GLPI CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-scan:
+    name: Build and Security Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Build our GLPI Docker image
+        run: |
+          docker build \
+            -t devsecops-glpi:${{ github.sha }} \
+            ./glpi-custom
+
+      - name: Create reports directory
+        run: mkdir -p reports
+
+      - name: Scan image and generate JSON report
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: devsecops-glpi:${{ github.sha }}
+          scanners: vuln
+          format: json
+          output: reports/glpi-trivy.json
+          severity: HIGH,CRITICAL
+          exit-code: '0'
+
+      - name: Save security report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: glpi-security-report
+          path: reports/glpi-trivy.json
+          if-no-files-found: warn
+
+      - name: Security Gate - block critical vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: devsecops-glpi:${{ github.sha }}
+          scanners: vuln
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'

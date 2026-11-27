@@ -1,0 +1,11 @@
+.env
+.env.*
+.venv/
+__pycache__/
+*.pyc
+*.db
+*.sqlite3
+*.tfstate
+*.tfstate.*
+.terraform/
+glpi-official-backup/
