@@ -3,7 +3,9 @@ FROM php:8.4-apache-bookworm
 
 ARG GLPI_VERSION=12.0.2
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update \
+    && apt-get install -y --only-upgrade linux-libc-dev \
+    && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     libicu-dev \
