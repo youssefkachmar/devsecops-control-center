@@ -1,0 +1,20 @@
+# Copy this to terraform.tfvars (which must be excluded from Git).
+subscription_id = "YOUR_AZURE_SUBSCRIPTION_ID"
+location        = "francecentral"
+suffix          = "a7x42m"  # Change to a unique 6-10 character suffix.
+
+# Set the administrator password ONLY in your private terraform.tfvars.
+mysql_admin_password = "REPLACE_WITH_A_LONG_RANDOM_PASSWORD"
+
+# Phase 8: create infrastructure, database, private network and Azure Files only.
+deploy_glpi      = false
+expose_glpi      = false
+deploy_dashboard = false
+
+# Phase 9: set these ONLY after private DB bootstrap and image preparation.
+# glpi_image       = "YOUR_DOCKERHUB_USERNAME/devsecops-glpi:FULL_COMMIT_SHA"
+# glpi_db_user     = "glpiapp"
+# glpi_db_password = "ANOTHER_LONG_RANDOM_PASSWORD"
+
+# Control Center comes in a later phase.
+# dashboard_image = "YOUR_DOCKERHUB_USERNAME/devsecops-control-center:TAG"
