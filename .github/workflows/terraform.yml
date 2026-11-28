@@ -1,0 +1,124 @@
+
+name: DevSecOps - Terraform Security and Plan
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform.yml"
+
+  pull_request:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform.yml"
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  terraform-security:
+    name: Terraform Validation and IaC Security
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+
+      - name: Check Terraform formatting
+        run: terraform -chdir=terraform fmt -check
+
+      - name: Initialize Terraform without backend
+        run: terraform -chdir=terraform init -backend=false -input=false
+
+      - name: Validate Terraform
+        run: terraform -chdir=terraform validate
+
+      - name: Generate IaC security report
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: ./terraform
+          severity: HIGH,CRITICAL
+          format: json
+          output: terraform-security.json
+          exit-code: "0"
+
+      - name: Save IaC security report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-security-report
+          path: terraform-security.json
+          if-no-files-found: warn
+
+      - name: Terraform Security Gate
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: ./terraform
+          severity: CRITICAL
+          format: table
+          exit-code: "1"
+
+  terraform-plan:
+    name: Terraform Azure Plan
+    runs-on: ubuntu-latest
+    needs: terraform-security
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    permissions:
+      id-token: write
+      contents: read
+
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_VAR_subscription_id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_location: francecentral
+      TF_VAR_suffix: 5e183ff8
+      TF_VAR_enable_mysql: "false"
+      TF_VAR_deploy_glpi: "false"
+      TF_VAR_expose_glpi: "false"
+      TF_VAR_deploy_dashboard: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+
+      - name: Login to Azure using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Initialize remote Terraform backend
+        working-directory: terraform
+        run: |
+          terraform init -reconfigure -input=false \
+            -backend-config="resource_group_name=rg-dsoc-state-5e183ff8" \
+            -backend-config="storage_account_name=dsocstate5e183ff8" \
+            -backend-config="container_name=tfstate" \
+            -backend-config="key=devsecops-control-center.tfstate" \
+            -backend-config="subscription_id=${{ secrets.AZURE_SUBSCRIPTION_ID }}" \
+            -backend-config="use_azuread_auth=true" \
+            -backend-config="use_cli=true"
+
+      - name: Generate Terraform plan
+        working-directory: terraform
+        run: |
+          terraform plan -input=false -no-color -lock-timeout=5m

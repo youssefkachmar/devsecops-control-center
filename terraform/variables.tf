@@ -22,6 +22,7 @@ variable "mysql_admin_password" {
   description = "Secret for the managed MySQL administrator; never commit it"
   type        = string
   sensitive   = true
+  default     = null
 }
 
 variable "deploy_glpi" {

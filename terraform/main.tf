@@ -14,7 +14,8 @@ terraform {
 
 provider "azurerm" {
   features {}
-  subscription_id = var.subscription_id
+  subscription_id                 = var.subscription_id
+  resource_provider_registrations = "none"
 }
 
 locals {
@@ -107,7 +108,7 @@ resource "azurerm_mysql_flexible_server" "glpi" {
   backup_retention_days        = 7
   delegated_subnet_id          = azurerm_subnet.mysql.id
   private_dns_zone_id          = azurerm_private_dns_zone.mysql.id
-  public_network_access       = "Disabled"
+  public_network_access        = "Disabled"
   geo_redundant_backup_enabled = false
 
   storage {
@@ -134,10 +135,10 @@ resource "azurerm_mysql_flexible_database" "glpi" {
 
 # Azure Container Apps environment
 resource "azurerm_container_app_environment" "main" {
-  name                          = "aca-env-dsoc-${var.suffix}"
-  resource_group_name           = azurerm_resource_group.main.name
-  location                      = azurerm_resource_group.main.location
-  infrastructure_subnet_id      = azurerm_subnet.aca.id
+  name                           = "aca-env-dsoc-${var.suffix}"
+  resource_group_name            = azurerm_resource_group.main.name
+  location                       = azurerm_resource_group.main.location
+  infrastructure_subnet_id       = azurerm_subnet.aca.id
   internal_load_balancer_enabled = false
 
   workload_profile {
