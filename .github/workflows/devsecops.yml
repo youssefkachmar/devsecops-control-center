@@ -142,15 +142,32 @@ jobs:
             --output none
 
             
+
       - name: Upload security report to Azure Blob Storage
         run: |
-          az storage blob upload \
-            --account-name dsocreports5e183ff8 \
-            --container-name security-reports \
-            --file reports/glpi-trivy.json \
-            --name "glpi/$GITHUB_RUN_ID/$GITHUB_SHA.json" \
-            --auth-mode login \
-            --overwrite true
+          for attempt in {1..6}; do
+            echo "Upload attempt $attempt/6"
+
+            if az storage blob upload \
+              --account-name dsocreports5e183ff8 \
+              --container-name security-reports \
+              --file reports/glpi-trivy.json \
+              --name "glpi/$GITHUB_RUN_ID/$GITHUB_SHA.json" \
+              --auth-mode login \
+              --overwrite true; then
+
+              echo "Report uploaded successfully"
+              exit 0
+            fi
+
+            if [ "$attempt" -lt 6 ]; then
+              sleep 20
+            fi
+          done
+
+          echo "Upload failed after 6 attempts"
+          exit 1
+
 
       - name: Confirm report was uploaded
         run: |
