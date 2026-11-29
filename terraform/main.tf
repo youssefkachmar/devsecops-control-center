@@ -1,14 +1,11 @@
-
 terraform {
   required_version = ">= 1.8.0"
-
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
       version = "~> 4.0"
     }
   }
-
   backend "azurerm" {}
 }
 
@@ -27,6 +24,7 @@ locals {
 }
 
 # Resource group
+
 resource "azurerm_resource_group" "main" {
   name     = "rg-dsoc-${var.suffix}"
   location = var.location
@@ -34,6 +32,7 @@ resource "azurerm_resource_group" "main" {
 }
 
 # Virtual network
+
 resource "azurerm_virtual_network" "main" {
   name                = "vnet-dsoc-${var.suffix}"
   location            = azurerm_resource_group.main.location
@@ -43,15 +42,15 @@ resource "azurerm_virtual_network" "main" {
 }
 
 # Container Apps subnet - delegated to Microsoft.App
+
 resource "azurerm_subnet" "aca" {
   name                 = "snet-aca"
   resource_group_name  = azurerm_resource_group.main.name
   virtual_network_name = azurerm_virtual_network.main.name
   address_prefixes     = ["10.88.0.0/23"]
-
+  service_endpoints    = ["Microsoft.Storage"]
   delegation {
     name = "container-apps"
-
     service_delegation {
       name = "Microsoft.App/environments"
       actions = [
@@ -62,15 +61,14 @@ resource "azurerm_subnet" "aca" {
 }
 
 # Private MySQL subnet
+
 resource "azurerm_subnet" "mysql" {
   name                 = "snet-mysql"
   resource_group_name  = azurerm_resource_group.main.name
   virtual_network_name = azurerm_virtual_network.main.name
   address_prefixes     = ["10.88.2.0/24"]
-
   delegation {
     name = "mysql-flexible"
-
     service_delegation {
       name = "Microsoft.DBforMySQL/flexibleServers"
       actions = [
@@ -81,6 +79,7 @@ resource "azurerm_subnet" "mysql" {
 }
 
 # MySQL private DNS
+
 resource "azurerm_private_dns_zone" "mysql" {
   name                = "dsoc-${var.suffix}.mysql.database.azure.com"
   resource_group_name = azurerm_resource_group.main.name
@@ -95,9 +94,9 @@ resource "azurerm_private_dns_zone_virtual_network_link" "mysql" {
 }
 
 # MySQL - temporarily disabled until regional access is resolved
-resource "azurerm_mysql_flexible_server" "glpi" {
-  count = var.enable_mysql ? 1 : 0
 
+resource "azurerm_mysql_flexible_server" "glpi" {
+  count                        = var.enable_mysql ? 1 : 0
   name                         = "mysql-dsoc-${var.suffix}"
   resource_group_name          = azurerm_resource_group.main.name
   location                     = azurerm_resource_group.main.location
@@ -110,22 +109,18 @@ resource "azurerm_mysql_flexible_server" "glpi" {
   private_dns_zone_id          = azurerm_private_dns_zone.mysql.id
   public_network_access        = "Disabled"
   geo_redundant_backup_enabled = false
-
   storage {
     size_gb           = 32
     auto_grow_enabled = false
   }
-
   tags = local.tags
-
   depends_on = [
     azurerm_private_dns_zone_virtual_network_link.mysql
   ]
 }
 
 resource "azurerm_mysql_flexible_database" "glpi" {
-  count = var.enable_mysql ? 1 : 0
-
+  count               = var.enable_mysql ? 1 : 0
   name                = "glpi"
   resource_group_name = azurerm_resource_group.main.name
   server_name         = azurerm_mysql_flexible_server.glpi[0].name
@@ -134,22 +129,22 @@ resource "azurerm_mysql_flexible_database" "glpi" {
 }
 
 # Azure Container Apps environment
+
 resource "azurerm_container_app_environment" "main" {
   name                           = "aca-env-dsoc-${var.suffix}"
   resource_group_name            = azurerm_resource_group.main.name
   location                       = azurerm_resource_group.main.location
   infrastructure_subnet_id       = azurerm_subnet.aca.id
   internal_load_balancer_enabled = false
-
   workload_profile {
     name                  = "Consumption"
     workload_profile_type = "Consumption"
   }
-
   tags = local.tags
 }
 
 # Storage for Trivy security reports
+
 resource "azurerm_storage_account" "reports" {
   name                            = "dsocreports${var.suffix}"
   resource_group_name             = azurerm_resource_group.main.name
@@ -159,7 +154,13 @@ resource "azurerm_storage_account" "reports" {
   min_tls_version                 = "TLS1_2"
   allow_nested_items_to_be_public = false
   public_network_access_enabled   = true
-  tags                            = local.tags
+  # Deny by default; allow the ACA subnet and trusted Azure services.
+  network_rules {
+    default_action             = "Deny"
+    bypass                     = ["AzureServices"]
+    virtual_network_subnet_ids = [azurerm_subnet.aca.id]
+  }
+  tags = local.tags
 }
 
 resource "azurerm_storage_container" "security_reports" {
@@ -169,6 +170,7 @@ resource "azurerm_storage_container" "security_reports" {
 }
 
 # Azure Files storage
+
 resource "azurerm_storage_account" "files" {
   name                            = "dsocfiles${var.suffix}"
   resource_group_name             = azurerm_resource_group.main.name
@@ -178,20 +180,24 @@ resource "azurerm_storage_account" "files" {
   min_tls_version                 = "TLS1_2"
   allow_nested_items_to_be_public = false
   shared_access_key_enabled       = true
-  tags                            = local.tags
+  # Deny by default; allow the ACA subnet and trusted Azure services.
+  network_rules {
+    default_action             = "Deny"
+    bypass                     = ["AzureServices"]
+    virtual_network_subnet_ids = [azurerm_subnet.aca.id]
+  }
+  tags = local.tags
 }
 
 resource "azurerm_storage_share" "glpi" {
-  for_each = toset(["config", "files", "marketplace"])
-
+  for_each           = toset(["config", "files", "marketplace"])
   name               = "glpi-${each.key}"
   storage_account_id = azurerm_storage_account.files.id
   quota              = 5
 }
 
 resource "azurerm_container_app_environment_storage" "glpi" {
-  for_each = azurerm_storage_share.glpi
-
+  for_each                     = azurerm_storage_share.glpi
   name                         = "glpi-${each.key}"
   container_app_environment_id = azurerm_container_app_environment.main.id
   account_name                 = azurerm_storage_account.files.name
@@ -201,69 +207,57 @@ resource "azurerm_container_app_environment_storage" "glpi" {
 }
 
 # GLPI deployment - enabled after database bootstrap
-resource "azurerm_container_app" "glpi" {
-  count = var.deploy_glpi && var.enable_mysql ? 1 : 0
 
+resource "azurerm_container_app" "glpi" {
+  count                        = var.deploy_glpi && var.enable_mysql ? 1 : 0
   name                         = "ca-dsoc-glpi-${var.suffix}"
   container_app_environment_id = azurerm_container_app_environment.main.id
   resource_group_name          = azurerm_resource_group.main.name
   revision_mode                = "Single"
-
   secret {
     name  = "db-password"
     value = var.glpi_db_password
   }
-
   template {
     min_replicas = 0
     max_replicas = 1
-
     container {
       name   = "glpi"
       image  = var.glpi_image
       cpu    = 0.5
       memory = "1Gi"
-
       # These require our upcoming GLPI bootstrap script
       env {
         name  = "GLPI_DB_HOST"
         value = azurerm_mysql_flexible_server.glpi[0].fqdn
       }
-
       env {
         name  = "GLPI_DB_NAME"
         value = azurerm_mysql_flexible_database.glpi[0].name
       }
-
       env {
         name  = "GLPI_DB_USER"
         value = var.glpi_db_user
       }
-
       env {
         name        = "GLPI_DB_PASSWORD"
         secret_name = "db-password"
       }
-
       volume_mounts {
         name = "glpi-config"
         path = "/var/www/glpi/config"
       }
-
       volume_mounts {
         name = "glpi-files"
         path = "/var/www/glpi/files"
       }
-
       volume_mounts {
         name = "glpi-marketplace"
         path = "/var/www/glpi/marketplace"
       }
     }
-
     dynamic "volume" {
       for_each = azurerm_container_app_environment_storage.glpi
-
       content {
         name         = "glpi-${volume.key}"
         storage_name = volume.value.name
@@ -271,78 +265,66 @@ resource "azurerm_container_app" "glpi" {
       }
     }
   }
-
   ingress {
     external_enabled = var.expose_glpi
     target_port      = 80
-
     traffic_weight {
       percentage      = 100
       latest_revision = true
     }
   }
-
   lifecycle {
     ignore_changes = [
       template[0].container[0].image
     ]
   }
-
   tags = local.tags
 }
 
 # DevSecOps Control Center dashboard
-resource "azurerm_container_app" "dashboard" {
-  count = var.deploy_dashboard ? 1 : 0
 
+resource "azurerm_container_app" "dashboard" {
+  count                        = var.deploy_dashboard ? 1 : 0
   name                         = "ca-dsoc-dashboard-${var.suffix}"
   container_app_environment_id = azurerm_container_app_environment.main.id
   resource_group_name          = azurerm_resource_group.main.name
   revision_mode                = "Single"
-
   identity {
     type = "SystemAssigned"
   }
-
   template {
     min_replicas = 0
     max_replicas = 1
-
     container {
       name   = "dashboard"
       image  = var.dashboard_image
       cpu    = 0.25
       memory = "0.5Gi"
-
       env {
         name  = "REPORTS_STORAGE_ACCOUNT"
         value = azurerm_storage_account.reports.name
       }
-
       env {
         name  = "REPORTS_CONTAINER"
         value = azurerm_storage_container.security_reports.name
       }
     }
   }
-
   ingress {
     external_enabled = true
     target_port      = 8000
-
     traffic_weight {
       percentage      = 100
       latest_revision = true
     }
   }
-
   tags = local.tags
 }
 
 # Dashboard RBAC permissions
-resource "azurerm_role_assignment" "dashboard_reports_reader" {
-  count = var.deploy_dashboard ? 1 : 0
 
+resource "azurerm_role_assignment" "dashboard_reports_reader" {
+  count                = var.deploy_dashboard ? 1 : 0
   scope                = azurerm_storage_account.reports.id
   role_definition_name = "Storage Blob Data Reader"
   principal_id         = azurerm_container_app.dashboard[0].identity[0].principal_id
