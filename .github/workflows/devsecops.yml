@@ -130,6 +130,18 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
+      - name: Temporarily allow runner IP
+        run: |
+          RUNNER_IP=$(curl -4 -fsSL https://api.ipify.org)
+          echo "RUNNER_IP=$RUNNER_IP" >> "$GITHUB_ENV"
+
+          az storage account network-rule add \
+            --resource-group rg-dsoc-5e183ff8 \
+            --account-name dsocreports5e183ff8 \
+            --ip-address "$RUNNER_IP" \
+            --output none
+
+            
       - name: Upload security report to Azure Blob Storage
         run: |
           az storage blob upload \
@@ -149,3 +161,14 @@ jobs:
             --auth-mode login \
             --query "{Name:name,Size:properties.contentLength}" \
             -o table
+
+      - name: Revoke temporary runner access
+        if: always()
+        run: |
+          if [ -n "${RUNNER_IP:-}" ]; then
+            az storage account network-rule remove \
+              --resource-group rg-dsoc-5e183ff8 \
+              --account-name dsocreports5e183ff8 \
+              --ip-address "$RUNNER_IP" \
+              --output none
+          fi
