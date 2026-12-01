@@ -60,4 +60,9 @@ WORKDIR /var/www/glpi
 
 EXPOSE 80
 
-CMD ["apache2-foreground"]
+COPY entrypoint.sh /usr/local/bin/glpi-start
+
+RUN sed -i 's/\r$//' /usr/local/bin/glpi-start \
+    && chmod 755 /usr/local/bin/glpi-start
+
+CMD ["/usr/local/bin/glpi-start"]

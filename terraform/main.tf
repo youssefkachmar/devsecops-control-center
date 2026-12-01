@@ -97,15 +97,15 @@ resource "azurerm_private_dns_zone_virtual_network_link" "mysql" {
 
 resource "azurerm_mysql_flexible_server" "glpi" {
   count                        = var.enable_mysql ? 1 : 0
-  name                         = "mysql-dsoc-${var.suffix}"
+  name                         = "mysql-dsoc-pl-${var.suffix}"
   resource_group_name          = azurerm_resource_group.main.name
-  location                     = azurerm_resource_group.main.location
+  location                     = "polandcentral"
   version                      = "8.0.21"
   administrator_login          = "dsocadmin"
   administrator_password       = var.mysql_admin_password
   sku_name                     = "B_Standard_B1ms"
   backup_retention_days        = 7
-  delegated_subnet_id          = azurerm_subnet.mysql.id
+  delegated_subnet_id          = azurerm_subnet.mysql_poland.id
   private_dns_zone_id          = azurerm_private_dns_zone.mysql.id
   public_network_access        = "Disabled"
   geo_redundant_backup_enabled = false
@@ -115,7 +115,8 @@ resource "azurerm_mysql_flexible_server" "glpi" {
   }
   tags = local.tags
   depends_on = [
-    azurerm_private_dns_zone_virtual_network_link.mysql
+    azurerm_private_dns_zone_virtual_network_link.mysql,
+    azurerm_private_dns_zone_virtual_network_link.mysql_poland
   ]
 }
 
@@ -258,10 +259,12 @@ resource "azurerm_container_app" "glpi" {
     }
     dynamic "volume" {
       for_each = azurerm_container_app_environment_storage.glpi
+
       content {
-        name         = "glpi-${volume.key}"
-        storage_name = volume.value.name
-        storage_type = "AzureFile"
+        name          = "glpi-${volume.key}"
+        storage_name  = volume.value.name
+        storage_type  = "AzureFile"
+        mount_options = "uid=33,gid=33,dir_mode=0770,file_mode=0660"
       }
     }
   }

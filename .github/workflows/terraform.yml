@@ -80,15 +80,18 @@ jobs:
       id-token: write
       contents: read
 
+    
     env:
       TF_IN_AUTOMATION: "true"
       TF_VAR_subscription_id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_mysql_admin_password: ${{ secrets.MYSQL_ADMIN_PASSWORD }}
       TF_VAR_location: francecentral
       TF_VAR_suffix: 5e183ff8
-      TF_VAR_enable_mysql: "false"
+      TF_VAR_enable_mysql: "true"
       TF_VAR_deploy_glpi: "false"
       TF_VAR_expose_glpi: "false"
       TF_VAR_deploy_dashboard: "false"
+
 
     steps:
       - name: Checkout repository
