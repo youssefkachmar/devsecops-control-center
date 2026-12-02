@@ -1,0 +1,203 @@
+name: DevSecOps - Inventory Lab CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "vulnerable-app/**"
+      - ".github/workflows/inventory.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "vulnerable-app/**"
+      - ".github/workflows/inventory.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsoc-inventory-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-scan:
+    name: Build and Security Scan
+    runs-on: ubuntu-latest
+    outputs:
+      security: ${{ steps.decision.outputs.security }}
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Build Inventory lab image
+        run: docker build -t dsoc-inventory:${{ github.sha }} ./vulnerable-app
+
+      - name: Create reports directory
+        run: mkdir -p reports
+
+      - name: Scan image and generate JSON report
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: dsoc-inventory:${{ github.sha }}
+          scanners: vuln
+          format: json
+          output: reports/inventory-trivy.json
+          severity: HIGH,CRITICAL
+          exit-code: '0'
+
+      - name: Save security report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inventory-security-report
+          path: reports/inventory-trivy.json
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: Scan for fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: dsoc-inventory:${{ github.sha }}
+          scanners: vuln
+          format: json
+          output: reports/inventory-gate.json
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '0'
+          skip-setup-trivy: true
+
+      - name: Determine security decision
+        id: decision
+        shell: bash
+        run: |
+          set -euo pipefail
+          for report in reports/inventory-trivy.json reports/inventory-gate.json; do
+            jq -e '(.SchemaVersion | type == "number") and (.ArtifactName | type == "string" and length > 0) and (.Results | type == "array" and length > 0)' "$report" >/dev/null
+          done
+          count=$(jq '[.Results[] | (.Vulnerabilities // [])[] | select(.Severity == "CRITICAL")] | length' reports/inventory-gate.json)
+          echo "Fixable critical findings: $count"
+          if [ "$count" -gt 0 ]; then
+            echo "security=rejected" >> "$GITHUB_OUTPUT"
+            jq -r '.Results[] | (.Vulnerabilities // [])[] | [.VulnerabilityID,.PkgName,.InstalledVersion,.FixedVersion] | @tsv' reports/inventory-gate.json
+          else
+            echo "security=accepted" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Security Gate - block critical vulnerabilities
+        env:
+          SECURITY: ${{ steps.decision.outputs.security }}
+        run: |
+          if [ "$SECURITY" != accepted ]; then
+            echo "Security gate: $SECURITY. Publication and deployment blocked."
+            exit 1
+          fi
+          echo "Security gate: accepted"
+
+  release-eligibility:
+    name: Release Eligibility (Lab Only)
+    runs-on: ubuntu-latest
+    needs: build-and-scan
+    if: needs.build-and-scan.outputs.security == 'accepted'
+    steps:
+      - name: Confirm policy passed
+        run: echo "Policy passed. Inventory is a local-only lab; publication and cloud deployment are not configured."
+
+  archive-security-report:
+    name: Archive Trivy Report and Pipeline Outcome to Azure
+    concurrency:
+      group: dsoc-report-storage-writes
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    needs: [build-and-scan, release-eligibility]
+    if: ${{ always() && !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download Trivy JSON report
+        uses: actions/download-artifact@v4
+        with:
+          name: inventory-security-report
+          path: reports
+
+      - name: Create pipeline outcome metadata
+        env:
+          GATE_RESULT: ${{ needs.build-and-scan.outputs.security }}
+          BUILD_RESULT: ${{ needs.build-and-scan.result }}
+          RELEASE_RESULT: ${{ needs.release-eligibility.result }}
+        run: |
+          set -euo pipefail
+          case "$GATE_RESULT" in
+            accepted|rejected) security="$GATE_RESULT" ;;
+            *) security=error ;;
+          esac
+          if [ "$security" = rejected ]; then
+            deployment=blocked
+          elif [ "$security" = accepted ]; then
+            deployment=not_requested
+          else
+            deployment=skipped
+          fi
+          jq -n --arg application inventory --arg run_id "$GITHUB_RUN_ID" --arg sha "$GITHUB_SHA" \
+            --arg security "$security" --arg deployment "$deployment" \
+            --arg build_result "$BUILD_RESULT" --arg release_result "$RELEASE_RESULT" \
+            --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{application:$application,run_id:$run_id,sha:$sha,security:$security,deployment:$deployment,build_result:$build_result,release_result:$release_result,run_attempt:$run_attempt,timestamp:$timestamp}' > reports/inventory-status.json
+          cat reports/inventory-status.json
+
+      - name: Login to Azure with OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Temporarily allow runner IP
+        id: allow_ip
+        run: |
+          RUNNER_IP=$(curl -4 -fsSL https://api.ipify.org)
+          test -n "$RUNNER_IP"
+          echo "RUNNER_IP=$RUNNER_IP" >> "$GITHUB_ENV"
+          az storage account network-rule add --resource-group rg-dsoc-5e183ff8 \
+            --account-name dsocreports5e183ff8 --ip-address "$RUNNER_IP" --output none
+
+      - name: Upload report and actual outcome to Azure Blob Storage
+        run: |
+          set -euo pipefail
+          prefix="inventory/$GITHUB_RUN_ID/$GITHUB_SHA"
+          for attempt in {1..6}; do
+            echo "Upload attempt $attempt/6"
+            if az storage blob upload --account-name dsocreports5e183ff8 \
+                 --container-name security-reports --file reports/inventory-trivy.json \
+                 --name "$prefix.json" --auth-mode login --overwrite true --output none && \
+               az storage blob upload --account-name dsocreports5e183ff8 \
+                 --container-name security-reports --file reports/inventory-status.json \
+                 --name "$prefix.status.json" --auth-mode login --overwrite true --output none; then
+              echo "Report and status uploaded successfully"
+              exit 0
+            fi
+            if [ "$attempt" -lt 6 ]; then sleep 20; fi
+          done
+          echo "Report upload failed"
+          exit 1
+
+      - name: Confirm both blobs exist
+        run: |
+          set -euo pipefail
+          for suffix in json status.json; do
+            az storage blob show --account-name dsocreports5e183ff8 \
+              --container-name security-reports --name "inventory/$GITHUB_RUN_ID/$GITHUB_SHA.$suffix" \
+              --auth-mode login --query "{Name:name,Size:properties.contentLength}" -o table
+          done
+
+      - name: Revoke temporary runner access
+        if: always()
+        run: |
+          if [ -n "${RUNNER_IP:-}" ]; then
+            az storage account network-rule remove --resource-group rg-dsoc-5e183ff8 \
+              --account-name dsocreports5e183ff8 --ip-address "$RUNNER_IP" --output none
+          fi

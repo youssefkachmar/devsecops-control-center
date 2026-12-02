@@ -1,0 +1,1 @@
+{"name":"dsoc-inventory","version":"1.0.0","private":true,"description":"Isolated DevSecOps dependency scanning fixture","scripts":{"start":"node server.js"},"dependencies":{"lodash":"4.17.11"}}

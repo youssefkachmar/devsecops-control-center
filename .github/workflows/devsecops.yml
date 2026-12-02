@@ -3,8 +3,14 @@ name: DevSecOps - GLPI CI
 on:
   push:
     branches: [main]
+    paths:
+      - "glpi-custom/**"
+      - ".github/workflows/devsecops.yml"
   pull_request:
     branches: [main]
+    paths:
+      - "glpi-custom/**"
+      - ".github/workflows/devsecops.yml"
   workflow_dispatch:
 
 permissions:
@@ -174,6 +180,9 @@ jobs:
 
   archive-security-report:
     name: Archive Trivy Report and Pipeline Outcome to Azure
+    concurrency:
+      group: dsoc-report-storage-writes
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     needs: [build-and-scan, azure-auth-check, deploy-glpi]
     if: ${{ always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
