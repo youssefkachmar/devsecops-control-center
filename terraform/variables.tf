@@ -72,3 +72,7 @@ variable "enable_mysql" {
   type        = bool
   default     = false
 }
+variable "dashboard_password_sha256" {
+  type      = string
+  sensitive = true
+}

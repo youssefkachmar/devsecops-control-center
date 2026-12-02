@@ -137,6 +137,7 @@ resource "azurerm_container_app_environment" "main" {
   location                       = azurerm_resource_group.main.location
   infrastructure_subnet_id       = azurerm_subnet.aca.id
   internal_load_balancer_enabled = false
+  logs_destination               = "azure-monitor"
   workload_profile {
     name                  = "Consumption"
     workload_profile_type = "Consumption"
@@ -219,14 +220,24 @@ resource "azurerm_container_app" "glpi" {
     name  = "db-password"
     value = var.glpi_db_password
   }
+  workload_profile_name = "Consumption"
   template {
-    min_replicas = 0
+    min_replicas = 1
     max_replicas = 1
     container {
       name   = "glpi"
       image  = var.glpi_image
       cpu    = 0.5
       memory = "1Gi"
+      startup_probe {
+        transport               = "TCP"
+        port                    = 80
+        initial_delay           = 10
+        interval_seconds        = 10
+        timeout                 = 5
+        failure_count_threshold = 120
+      }
+
       # These require our upcoming GLPI bootstrap script
       env {
         name  = "GLPI_DB_HOST"
@@ -269,8 +280,17 @@ resource "azurerm_container_app" "glpi" {
     }
   }
   ingress {
-    external_enabled = var.expose_glpi
-    target_port      = 80
+    external_enabled           = var.expose_glpi
+    target_port                = 80
+    allow_insecure_connections = false
+
+    ip_security_restriction {
+      name             = "TemporaryAdminAccess"
+      action           = "Allow"
+      ip_address_range = "105.190.212.252/32"
+      description      = "Temporary GLPI configuration access"
+    }
+
     traffic_weight {
       percentage      = 100
       latest_revision = true
@@ -289,11 +309,16 @@ resource "azurerm_container_app" "glpi" {
 resource "azurerm_container_app" "dashboard" {
   count                        = var.deploy_dashboard ? 1 : 0
   name                         = "ca-dsoc-dashboard-${var.suffix}"
+  workload_profile_name        = "Consumption"
   container_app_environment_id = azurerm_container_app_environment.main.id
   resource_group_name          = azurerm_resource_group.main.name
   revision_mode                = "Single"
   identity {
     type = "SystemAssigned"
+  }
+  secret {
+    name  = "dashboard-password-hash"
+    value = var.dashboard_password_sha256
   }
   template {
     min_replicas = 0
@@ -304,8 +329,27 @@ resource "azurerm_container_app" "dashboard" {
       cpu    = 0.25
       memory = "0.5Gi"
       env {
+        name        = "DASHBOARD_PASSWORD_SHA256"
+        secret_name = "dashboard-password-hash"
+      }
+
+      env {
         name  = "REPORTS_STORAGE_ACCOUNT"
         value = azurerm_storage_account.reports.name
+      }
+      env {
+        name  = "GLPI_RESOURCE_ID"
+        value = azurerm_container_app.glpi[0].id
+      }
+
+      env {
+        name  = "DASHBOARD_RESOURCE_ID"
+        value = "${azurerm_resource_group.main.id}/providers/Microsoft.App/containerApps/ca-dsoc-dashboard-${var.suffix}"
+      }
+
+      env {
+        name  = "LOG_ANALYTICS_WORKSPACE_ID"
+        value = azurerm_log_analytics_workspace.monitoring.workspace_id
       }
       env {
         name  = "REPORTS_CONTAINER"
@@ -314,8 +358,17 @@ resource "azurerm_container_app" "dashboard" {
     }
   }
   ingress {
-    external_enabled = true
-    target_port      = 8000
+    external_enabled           = true
+    allow_insecure_connections = false
+    target_port                = 8000
+
+    ip_security_restriction {
+      name             = "DashboardAdminAccess"
+      action           = "Allow"
+      ip_address_range = "105.190.212.252/32"
+      description      = "Restricted dashboard access"
+    }
+
     traffic_weight {
       percentage      = 100
       latest_revision = true
@@ -328,7 +381,7 @@ resource "azurerm_container_app" "dashboard" {
 
 resource "azurerm_role_assignment" "dashboard_reports_reader" {
   count                = var.deploy_dashboard ? 1 : 0
-  scope                = azurerm_storage_account.reports.id
+  scope                = "${azurerm_storage_account.reports.id}/blobServices/default/containers/${azurerm_storage_container.security_reports.name}"
   role_definition_name = "Storage Blob Data Reader"
   principal_id         = azurerm_container_app.dashboard[0].identity[0].principal_id
 }
