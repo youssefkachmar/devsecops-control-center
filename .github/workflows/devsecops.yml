@@ -1,4 +1,3 @@
-
 name: DevSecOps - GLPI CI
 
 on:
@@ -11,20 +10,22 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: dsoc-glpi-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-scan:
     name: Build and Security Scan
     runs-on: ubuntu-latest
-
+    outputs:
+      security: ${{ steps.decision.outputs.security }}
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
 
       - name: Build our GLPI Docker image
-        run: |
-          docker build \
-            -t devsecops-glpi:${{ github.sha }} \
-            ./glpi-custom
+        run: docker build -t devsecops-glpi:${{ github.sha }} ./glpi-custom
 
       - name: Create reports directory
         run: mkdir -p reports
@@ -47,18 +48,48 @@ jobs:
           name: glpi-security-report
           path: reports/glpi-trivy.json
           if-no-files-found: warn
+          overwrite: true
 
-      - name: Security Gate - block critical vulnerabilities
+      - name: Scan for fixable critical vulnerabilities
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: devsecops-glpi:${{ github.sha }}
           scanners: vuln
-          format: table
+          format: json
+          output: reports/glpi-gate.json
           severity: CRITICAL
           ignore-unfixed: true
-          exit-code: '1'
-    
+          exit-code: '0'
+          skip-setup-trivy: true
+
+      - name: Determine security decision
+        id: decision
+        shell: bash
+        run: |
+          set -euo pipefail
+          for report in reports/glpi-trivy.json reports/glpi-gate.json; do
+            jq -e '(.SchemaVersion | type == "number") and (.ArtifactName | type == "string" and length > 0) and (.Results | type == "array" and length > 0)' "$report" >/dev/null
+          done
+          count=$(jq '[.Results[] | (.Vulnerabilities // [])[] | select(.Severity == "CRITICAL")] | length' reports/glpi-gate.json)
+          echo "Fixable critical findings: $count"
+          if [ "$count" -gt 0 ]; then
+            echo "security=rejected" >> "$GITHUB_OUTPUT"
+            jq -r '.Results[] | (.Vulnerabilities // [])[] | [.VulnerabilityID,.PkgName,.InstalledVersion,.FixedVersion] | @tsv' reports/glpi-gate.json
+          else
+            echo "security=accepted" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Security Gate - block critical vulnerabilities
+        env:
+          SECURITY: ${{ steps.decision.outputs.security }}
+        run: |
+          if [ "$SECURITY" != accepted ]; then
+            echo "Security gate: $SECURITY. Publication and deployment blocked."
+            exit 1
+          fi
+          echo "Security gate: accepted"
+
       - name: Login to Docker Hub
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/login-action@v3
@@ -71,24 +102,37 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          docker tag \
-            devsecops-glpi:${{ github.sha }} \
-            "$DOCKERHUB_USERNAME/devsecops-glpi:${{ github.sha }}"
-
-          docker push \
-            "$DOCKERHUB_USERNAME/devsecops-glpi:${{ github.sha }}"
+          docker tag devsecops-glpi:${{ github.sha }} "$DOCKERHUB_USERNAME/devsecops-glpi:${{ github.sha }}"
+          docker push "$DOCKERHUB_USERNAME/devsecops-glpi:${{ github.sha }}"
 
   azure-auth-check:
     name: Verify Azure OIDC Authentication
     runs-on: ubuntu-latest
     needs: build-and-scan
-
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-
     permissions:
       id-token: write
       contents: read
+    steps:
+      - name: Login to Azure with OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify Azure access
+        run: |
+          az account show --query "{Name:name,State:state}" -o table
+          az group show --name rg-dsoc-5e183ff8 --query "{Name:name,Location:location}" -o table
 
+  deploy-glpi:
+    name: Deploy Approved GLPI Image
+    runs-on: ubuntu-latest
+    needs: [build-and-scan, azure-auth-check]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build-and-scan.outputs.security == 'accepted'
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Login to Azure with OIDC
         uses: azure/login@v2
@@ -97,31 +141,80 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Verify Azure access
+      - name: Deploy approved image
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          az account show --query "{Name:name,State:state}" -o table
-          az group show \
-            --name rg-dsoc-5e183ff8 \
-            --query "{Name:name,Location:location}" \
-            -o table
+          az containerapp update --resource-group rg-dsoc-5e183ff8 \
+            --name ca-dsoc-glpi-5e183ff8 \
+            --image "$DOCKERHUB_USERNAME/devsecops-glpi:$GITHUB_SHA" --output none
+
+      - name: Verify deployment readiness
+        timeout-minutes: 15
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          set -euo pipefail
+          EXPECTED_IMAGE="$DOCKERHUB_USERNAME/devsecops-glpi:$GITHUB_SHA"
+          for attempt in {1..40}; do
+            APP=$(az containerapp show -g rg-dsoc-5e183ff8 -n ca-dsoc-glpi-5e183ff8 -o json)
+            LATEST=$(echo "$APP" | jq -r '.properties.latestRevisionName')
+            READY=$(echo "$APP" | jq -r '.properties.latestReadyRevisionName')
+            IMAGE=$(echo "$APP" | jq -r '.properties.template.containers[] | select(.name=="glpi") | .image')
+            STATUS=$(echo "$APP" | jq -r '.properties.runningStatus')
+            if [ -n "$LATEST" ] && [ "$LATEST" != null ] && [ "$LATEST" = "$READY" ] && [ "$IMAGE" = "$EXPECTED_IMAGE" ] && [ "$STATUS" = Running ]; then
+              echo "Deployment successful: $READY"
+              exit 0
+            fi
+            echo "Waiting for revision readiness ($attempt/40)"
+            sleep 15
+          done
+          echo "Deployment readiness verification failed"
+          exit 1
 
   archive-security-report:
-    name: Archive Trivy Report to Azure
+    name: Archive Trivy Report and Pipeline Outcome to Azure
     runs-on: ubuntu-latest
-    needs: build-and-scan
-
-    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.build-and-scan.result == 'success' || needs.build-and-scan.result == 'failure') }}
-
+    needs: [build-and-scan, azure-auth-check, deploy-glpi]
+    if: ${{ always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
       id-token: write
-
     steps:
       - name: Download Trivy JSON report
         uses: actions/download-artifact@v4
         with:
           name: glpi-security-report
           path: reports
+
+      - name: Create pipeline outcome metadata
+        env:
+          GATE_RESULT: ${{ needs.build-and-scan.outputs.security }}
+          BUILD_RESULT: ${{ needs.build-and-scan.result }}
+          AUTH_RESULT: ${{ needs.azure-auth-check.result }}
+          DEPLOY_RESULT: ${{ needs.deploy-glpi.result }}
+        run: |
+          set -euo pipefail
+          case "$GATE_RESULT" in
+            accepted|rejected) security="$GATE_RESULT" ;;
+            *) security=error ;;
+          esac
+          if [ "$security" = rejected ]; then
+            deployment=blocked
+          elif [ "$DEPLOY_RESULT" = success ]; then
+            deployment=deployed
+          elif [ "$DEPLOY_RESULT" = failure ]; then
+            deployment=failed
+          else
+            deployment=skipped
+          fi
+          jq -n --arg application glpi --arg run_id "$GITHUB_RUN_ID" --arg sha "$GITHUB_SHA" \
+            --arg security "$security" --arg deployment "$deployment" \
+            --arg build_result "$BUILD_RESULT" --arg auth_result "$AUTH_RESULT" \
+            --arg deploy_result "$DEPLOY_RESULT" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{application:$application,run_id:$run_id,sha:$sha,security:$security,deployment:$deployment,build_result:$build_result,auth_result:$auth_result,deploy_result:$deploy_result,run_attempt:$run_attempt,timestamp:$timestamp}' > reports/glpi-status.json
+          cat reports/glpi-status.json
 
       - name: Login to Azure with OIDC
         uses: azure/login@v2
@@ -131,61 +224,47 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Temporarily allow runner IP
+        id: allow_ip
         run: |
           RUNNER_IP=$(curl -4 -fsSL https://api.ipify.org)
+          test -n "$RUNNER_IP"
           echo "RUNNER_IP=$RUNNER_IP" >> "$GITHUB_ENV"
+          az storage account network-rule add --resource-group rg-dsoc-5e183ff8 \
+            --account-name dsocreports5e183ff8 --ip-address "$RUNNER_IP" --output none
 
-          az storage account network-rule add \
-            --resource-group rg-dsoc-5e183ff8 \
-            --account-name dsocreports5e183ff8 \
-            --ip-address "$RUNNER_IP" \
-            --output none
-
-            
-
-      - name: Upload security report to Azure Blob Storage
+      - name: Upload report and actual outcome to Azure Blob Storage
         run: |
+          set -euo pipefail
+          prefix="glpi/$GITHUB_RUN_ID/$GITHUB_SHA"
           for attempt in {1..6}; do
             echo "Upload attempt $attempt/6"
-
-            if az storage blob upload \
-              --account-name dsocreports5e183ff8 \
-              --container-name security-reports \
-              --file reports/glpi-trivy.json \
-              --name "glpi/$GITHUB_RUN_ID/$GITHUB_SHA.json" \
-              --auth-mode login \
-              --overwrite true; then
-
-              echo "Report uploaded successfully"
+            if az storage blob upload --account-name dsocreports5e183ff8 \
+                 --container-name security-reports --file reports/glpi-trivy.json \
+                 --name "$prefix.json" --auth-mode login --overwrite true --output none && \
+               az storage blob upload --account-name dsocreports5e183ff8 \
+                 --container-name security-reports --file reports/glpi-status.json \
+                 --name "$prefix.status.json" --auth-mode login --overwrite true --output none; then
+              echo "Report and status uploaded successfully"
               exit 0
             fi
-
-            if [ "$attempt" -lt 6 ]; then
-              sleep 20
-            fi
+            if [ "$attempt" -lt 6 ]; then sleep 20; fi
           done
-
-          echo "Upload failed after 6 attempts"
+          echo "Report upload failed"
           exit 1
 
-
-      - name: Confirm report was uploaded
+      - name: Confirm both blobs exist
         run: |
-          az storage blob show \
-            --account-name dsocreports5e183ff8 \
-            --container-name security-reports \
-            --name "glpi/$GITHUB_RUN_ID/$GITHUB_SHA.json" \
-            --auth-mode login \
-            --query "{Name:name,Size:properties.contentLength}" \
-            -o table
+          set -euo pipefail
+          for suffix in json status.json; do
+            az storage blob show --account-name dsocreports5e183ff8 \
+              --container-name security-reports --name "glpi/$GITHUB_RUN_ID/$GITHUB_SHA.$suffix" \
+              --auth-mode login --query "{Name:name,Size:properties.contentLength}" -o table
+          done
 
       - name: Revoke temporary runner access
         if: always()
         run: |
           if [ -n "${RUNNER_IP:-}" ]; then
-            az storage account network-rule remove \
-              --resource-group rg-dsoc-5e183ff8 \
-              --account-name dsocreports5e183ff8 \
-              --ip-address "$RUNNER_IP" \
-              --output none
+            az storage account network-rule remove --resource-group rg-dsoc-5e183ff8 \
+              --account-name dsocreports5e183ff8 --ip-address "$RUNNER_IP" --output none
           fi
