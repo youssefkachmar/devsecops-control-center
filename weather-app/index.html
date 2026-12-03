@@ -1,0 +1,377 @@
+
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Météo</title>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: Arial, sans-serif;
+    background: linear-gradient(145deg,#101c2e,#23466b);
+    color: white;
+}
+
+.container {
+    max-width: 950px;
+    margin: auto;
+    padding: 40px 22px;
+}
+
+header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 30px;
+}
+
+header h1 {
+    font-size: 27px;
+    margin: 0;
+}
+
+header span {
+    color: #a9c5e4;
+    font-size: 13px;
+    letter-spacing: 2px;
+}
+
+form {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 25px;
+}
+
+input {
+    flex: 1;
+    min-width: 0;
+    padding: 16px;
+    border: 1px solid #49627f;
+    background: #ffffff0b;
+    border-radius: 12px;
+    color: white;
+    font-size: 16px;
+}
+
+button {
+    padding: 15px 22px;
+    border: none;
+    border-radius: 12px;
+    background: #80bbff;
+    color: #10243c;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+button:hover { background: #acd4ff; }
+
+button:disabled {
+    opacity: .6;
+    cursor: wait;
+}
+
+.current {
+    background: linear-gradient(120deg,#284d77,#37689c);
+    border: 1px solid #ffffff20;
+    padding: 35px;
+    border-radius: 24px;
+}
+
+.main-weather {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.temperature {
+    font-size: clamp(55px,9vw,80px);
+    margin: 15px 0;
+    font-weight: bold;
+}
+
+.weather-icon {
+    font-size: clamp(65px,12vw,110px);
+}
+
+.muted { color: #bad1eb; }
+
+.details {
+    display: grid;
+    grid-template-columns: repeat(3,1fr);
+    gap: 15px;
+    border-top: 1px solid #ffffff30;
+    margin-top: 30px;
+    padding-top: 25px;
+    text-align: center;
+}
+
+.details strong {
+    display: block;
+    margin-top: 10px;
+    font-size: 20px;
+}
+
+.forecast {
+    display: grid;
+    grid-template-columns: repeat(5,1fr);
+    gap: 12px;
+}
+
+.day {
+    background: #ffffff09;
+    border: 1px solid #ffffff15;
+    text-align: center;
+    padding: 22px 8px;
+    border-radius: 16px;
+}
+
+.day-icon {
+    font-size: 35px;
+    margin: 15px 0;
+}
+
+footer {
+    text-align: center;
+    margin-top: 40px;
+    color: #a9c5e4;
+    font-size: 13px;
+}
+
+a { color: #a9c5e4; }
+
+#message { color: #ffd3a1; }
+
+@media(max-width:600px) {
+    .current { padding: 20px; }
+
+    .forecast {
+        grid-template-columns: repeat(2,1fr);
+    }
+
+    .details strong { font-size: 15px; }
+
+    header span { display: none; }
+}
+</style>
+</head>
+
+<body>
+
+<!-- DSOC | Weather App -->
+
+<div class="container">
+
+<header>
+    <h1>🌤️ Météo</h1>
+    <span>PRÉVISIONS MÉTÉO</span>
+</header>
+
+<form id="search">
+    <input id="city" value="Kenitra"
+           placeholder="Rechercher une ville"
+           aria-label="Ville" required>
+
+    <button id="button">Rechercher</button>
+</form>
+
+<p id="message" role="status"></p>
+
+<section class="current">
+
+    <div class="main-weather">
+        <div>
+            <h2 id="location">Météo</h2>
+            <p class="muted" id="condition">Chargement...</p>
+            <div class="temperature" id="temperature">--°</div>
+            <p class="muted" id="feels">Ressenti : --</p>
+        </div>
+
+        <div class="weather-icon" id="icon">🌤️</div>
+    </div>
+
+    <div class="details">
+        <div>
+            <span class="muted">Humidité</span>
+            <strong id="humidity">--</strong>
+        </div>
+
+        <div>
+            <span class="muted">Vent</span>
+            <strong id="wind">--</strong>
+        </div>
+
+        <div>
+            <span class="muted">Maximum</span>
+            <strong id="maximum">--</strong>
+        </div>
+    </div>
+
+</section>
+
+<h2>Prévisions sur 5 jours</h2>
+
+<div class="forecast" id="forecast"></div>
+
+<footer>
+    Données météo :
+    <a href="https://open-meteo.com/">Open-Meteo</a>
+    <p id="version"></p>
+</footer>
+
+</div>
+
+<script src="/lodash.js"></script>
+
+<script>
+const $ = id => document.getElementById(id);
+
+function weather(code) {
+    if (code === 0) return ["☀️", "Ensoleillé"];
+    if (code <= 2) return ["🌤️", "Partiellement nuageux"];
+    if (code === 3) return ["☁️", "Nuageux"];
+    if (code <= 48) return ["🌫️", "Brouillard"];
+    if (code <= 67) return ["🌧️", "Pluie"];
+    if (code <= 77) return ["❄️", "Neige"];
+    if (code <= 82) return ["🌦️", "Averses"];
+    if (code <= 86) return ["🌨️", "Averses de neige"];
+
+    return ["⛈️", "Orage"];
+}
+
+async function getJSON(url) {
+
+    const response = await fetch(url, {
+        signal: AbortSignal.timeout(10000)
+    });
+
+    if (!response.ok) {
+        throw new Error("Service météo indisponible.");
+    }
+
+    return response.json();
+}
+
+async function loadWeather(city) {
+
+    $("message").textContent = "Chargement...";
+    $("button").disabled = true;
+
+    try {
+
+        if (!city) {
+            throw new Error("Veuillez saisir une ville.");
+        }
+
+        const geo = await getJSON(
+            "https://geocoding-api.open-meteo.com/v1/search?name="
+            + encodeURIComponent(city)
+            + "&count=1&language=fr&format=json"
+        );
+
+        if (!geo.results?.length) {
+            throw new Error("Ville introuvable.");
+        }
+
+        const place = geo.results[0];
+
+        const data = await getJSON(
+            "https://api.open-meteo.com/v1/forecast"
+            + "?latitude=" + place.latitude
+            + "&longitude=" + place.longitude
+            + "&current=temperature_2m,relative_humidity_2m,"
+            + "apparent_temperature,weather_code,wind_speed_10m"
+            + "&daily=weather_code,temperature_2m_max,temperature_2m_min"
+            + "&timezone=auto&forecast_days=5"
+        );
+
+        const current = data.current;
+        const daily = data.daily;
+
+        const [symbol, description] =
+            weather(current.weather_code);
+
+        $("location").textContent =
+            place.name + ", " + place.country;
+
+        $("temperature").textContent =
+            Math.round(current.temperature_2m) + "°C";
+
+        $("condition").textContent = description;
+
+        $("icon").textContent = symbol;
+
+        $("feels").textContent =
+            "Ressenti : "
+            + Math.round(current.apparent_temperature) + "°C";
+
+        $("humidity").textContent =
+            current.relative_humidity_2m + "%";
+
+        $("wind").textContent =
+            Math.round(current.wind_speed_10m) + " km/h";
+
+        $("maximum").textContent =
+            Math.round(daily.temperature_2m_max[0]) + "°C";
+
+        const days = _.zip(
+            daily.time,
+            daily.weather_code,
+            daily.temperature_2m_max,
+            daily.temperature_2m_min
+        );
+
+        $("forecast").replaceChildren();
+
+        days.forEach(([date, code, max, min]) => {
+
+            const day = document.createElement("div");
+            day.className = "day";
+
+            const name = new Date(date + "T12:00:00")
+                .toLocaleDateString("fr-FR", {
+                    weekday: "short"
+                });
+
+            day.innerHTML = `
+                <span class="muted">${name}</span>
+                <div class="day-icon">${weather(code)[0]}</div>
+                <strong>${Math.round(max)}°</strong>
+                <p class="muted">${Math.round(min)}°</p>
+            `;
+
+            $("forecast").appendChild(day);
+        });
+
+        $("message").textContent = "";
+
+    } catch (error) {
+
+        $("message").textContent =
+            "Impossible de charger la météo : " + error.message;
+
+    } finally {
+
+        $("button").disabled = false;
+    }
+}
+
+$("search").addEventListener("submit", event => {
+    event.preventDefault();
+
+    loadWeather($("city").value.trim());
+});
+
+$("version").textContent =
+    "DevSecOps Control Center | Weather App | Lodash " + _.VERSION;
+
+loadWeather("Kenitra");
+
+</script>
+
+</body>
+</html>

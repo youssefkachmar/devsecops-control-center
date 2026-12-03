@@ -1,11 +1,12 @@
-name: DevSecOps - Service Status CI/CD
+
+name: DevSecOps - Weather App CI/CD
 
 on:
   push:
     branches: [main]
     paths:
-      - "service-status/**"
-      - ".github/workflows/service-status.yml"
+      - "weather-app/**"
+      - ".github/workflows/weather-app.yml"
 
   workflow_dispatch:
     inputs:
@@ -22,13 +23,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: dsoc-service-status
+  group: dsoc-weather-app
   cancel-in-progress: false
 
 env:
   RESOURCE_GROUP: rg-dsoc-5e183ff8
   ACA_ENVIRONMENT: aca-env-dsoc-5e183ff8
-  APP_NAME: ca-dsoc-status-5e183ff8
+  APP_NAME: ca-dsoc-weather-5e183ff8
   STORAGE_ACCOUNT: dsocreports5e183ff8
   STORAGE_CONTAINER: security-reports
 
@@ -50,7 +51,7 @@ jobs:
 
       - name: Build Docker image
         run: |
-          docker build -t dsoc-service-status:$GITHUB_SHA ./service-status
+          docker build -t dsoc-weather-app:$GITHUB_SHA ./weather-app
 
       - name: Create reports directory
         run: mkdir -p reports
@@ -59,7 +60,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
-          image-ref: dsoc-service-status:${{ github.sha }}
+          image-ref: dsoc-weather-app:${{ github.sha }}
           scanners: vuln
           format: json
           output: reports/status-trivy.json
@@ -70,7 +71,7 @@ jobs:
         id: save_report
         uses: actions/upload-artifact@v4
         with:
-          name: service-status-security-report
+          name: weather-app-security-report
           path: reports/status-trivy.json
           if-no-files-found: error
           overwrite: true
@@ -79,7 +80,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
-          image-ref: dsoc-service-status:${{ github.sha }}
+          image-ref: dsoc-weather-app:${{ github.sha }}
           scanners: vuln
           format: json
           output: reports/status-gate.json
@@ -139,11 +140,11 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          docker tag dsoc-service-status:$GITHUB_SHA \
-            "$DOCKERHUB_USERNAME/dsoc-service-status:$GITHUB_SHA"
+          docker tag dsoc-weather-app:$GITHUB_SHA \
+            "$DOCKERHUB_USERNAME/dsoc-weather-app:$GITHUB_SHA"
 
           docker push \
-            "$DOCKERHUB_USERNAME/dsoc-service-status:$GITHUB_SHA"
+            "$DOCKERHUB_USERNAME/dsoc-weather-app:$GITHUB_SHA"
 
 
   deploy:
@@ -191,8 +192,8 @@ jobs:
             --name "$APP_NAME" \
             --environment "$ACA_ENVIRONMENT" \
             --workload-profile-name Consumption \
-            --image "$DOCKERHUB_USERNAME/dsoc-service-status:$GITHUB_SHA" \
-            --container-name service-status \
+            --image "$DOCKERHUB_USERNAME/dsoc-weather-app:$GITHUB_SHA" \
+            --container-name weather-app \
             --ingress external \
             --target-port 80 \
             --allow-insecure false \
@@ -200,7 +201,7 @@ jobs:
             --memory 0.5Gi \
             --min-replicas 1 \
             --max-replicas 1 \
-            --tags project=devsecops-control-center demo=service-status \
+            --tags project=devsecops-control-center demo=weather-app \
             --output none
 
       - name: Verify application deployment
@@ -210,7 +211,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          EXPECTED_IMAGE="$DOCKERHUB_USERNAME/dsoc-service-status:$GITHUB_SHA"
+          EXPECTED_IMAGE="$DOCKERHUB_USERNAME/dsoc-weather-app:$GITHUB_SHA"
 
           for attempt in {1..30}; do
 
@@ -233,7 +234,7 @@ jobs:
                  [ "$IMAGE" = "docker.io/$EXPECTED_IMAGE" ]; }; then
 
               if PAGE=$(curl -fsS --max-time 10 "https://$FQDN") &&
-                 grep -q "DSOC | Service Status" <<< "$PAGE"; then
+                 grep -q "DSOC | Weather App" <<< "$PAGE"; then
 
                 echo "Deployment successful!"
                 echo "Application URL: https://$FQDN"
@@ -274,7 +275,7 @@ jobs:
         if: inputs.operation != 'reset'
         uses: actions/download-artifact@v4
         with:
-          name: service-status-security-report
+          name: weather-app-security-report
           path: reports
 
       - name: Generate pipeline status
@@ -303,7 +304,7 @@ jobs:
           fi
 
           jq -n \
-            --arg application service-status \
+            --arg application weather-app \
             --arg run_id "$GITHUB_RUN_ID" \
             --arg sha "$GITHUB_SHA" \
             --arg security "$security" \
@@ -352,7 +353,7 @@ jobs:
               -n "$APP_NAME" \
               --query tags.demo -o tsv)
 
-            if [ "$TAG" != "service-status" ]; then
+            if [ "$TAG" != "weather-app" ]; then
               echo "Unexpected resource. Reset cancelled."
               exit 1
             fi
@@ -412,7 +413,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          prefix="service-status/$GITHUB_RUN_ID/$GITHUB_SHA"
+          prefix="weather-app/$GITHUB_RUN_ID/$GITHUB_SHA"
 
           for attempt in {1..6}; do
 
@@ -454,14 +455,14 @@ jobs:
             if az storage blob delete-batch \
               --account-name "$STORAGE_ACCOUNT" \
               --source "$STORAGE_CONTAINER" \
-              --pattern "service-status/*" \
+              --pattern "weather-app/*" \
               --auth-mode login \
               --output none; then
 
               if remaining=$(az storage blob list \
                 --account-name "$STORAGE_ACCOUNT" \
                 --container-name "$STORAGE_CONTAINER" \
-                --prefix "service-status/" \
+                --prefix "weather-app/" \
                 --auth-mode login \
                 --query "length(@)" -o tsv); then
 
