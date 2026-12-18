@@ -1,5 +1,4 @@
-name: DevSecOps - GLPI CI
-
+name: DevSecOps - GLPI CI/CD
 on:
   push:
     branches: [main]
