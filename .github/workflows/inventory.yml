@@ -162,8 +162,8 @@ jobs:
           RUNNER_IP=$(curl -4 -fsSL https://api.ipify.org)
           test -n "$RUNNER_IP"
           echo "RUNNER_IP=$RUNNER_IP" >> "$GITHUB_ENV"
-          az storage account network-rule add --resource-group rg-dsoc-5e183ff8 \
-            --account-name dsocreports5e183ff8 --ip-address "$RUNNER_IP" --output none
+          az storage account network-rule add --resource-group rg-dsoc-c84d71a9 \
+            --account-name dsocreportsc84d71a9 --ip-address "$RUNNER_IP" --output none
 
       - name: Upload report and actual outcome to Azure Blob Storage
         run: |
@@ -171,10 +171,10 @@ jobs:
           prefix="inventory/$GITHUB_RUN_ID/$GITHUB_SHA"
           for attempt in {1..6}; do
             echo "Upload attempt $attempt/6"
-            if az storage blob upload --account-name dsocreports5e183ff8 \
+            if az storage blob upload --account-name dsocreportsc84d71a9 \
                  --container-name security-reports --file reports/inventory-trivy.json \
                  --name "$prefix.json" --auth-mode login --overwrite true --output none && \
-               az storage blob upload --account-name dsocreports5e183ff8 \
+               az storage blob upload --account-name dsocreportsc84d71a9 \
                  --container-name security-reports --file reports/inventory-status.json \
                  --name "$prefix.status.json" --auth-mode login --overwrite true --output none; then
               echo "Report and status uploaded successfully"
@@ -189,7 +189,7 @@ jobs:
         run: |
           set -euo pipefail
           for suffix in json status.json; do
-            az storage blob show --account-name dsocreports5e183ff8 \
+            az storage blob show --account-name dsocreportsc84d71a9 \
               --container-name security-reports --name "inventory/$GITHUB_RUN_ID/$GITHUB_SHA.$suffix" \
               --auth-mode login --query "{Name:name,Size:properties.contentLength}" -o table
           done
@@ -198,6 +198,6 @@ jobs:
         if: always()
         run: |
           if [ -n "${RUNNER_IP:-}" ]; then
-            az storage account network-rule remove --resource-group rg-dsoc-5e183ff8 \
-              --account-name dsocreports5e183ff8 --ip-address "$RUNNER_IP" --output none
+            az storage account network-rule remove --resource-group rg-dsoc-c84d71a9 \
+              --account-name dsocreportsc84d71a9 --ip-address "$RUNNER_IP" --output none
           fi

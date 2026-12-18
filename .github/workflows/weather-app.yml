@@ -27,10 +27,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RESOURCE_GROUP: rg-dsoc-5e183ff8
-  ACA_ENVIRONMENT: aca-env-dsoc-5e183ff8
-  APP_NAME: ca-dsoc-weather-5e183ff8
-  STORAGE_ACCOUNT: dsocreports5e183ff8
+  RESOURCE_GROUP: rg-dsoc-c84d71a9
+  ACA_ENVIRONMENT: aca-env-dsoc-c84d71a9
+  APP_NAME: ca-dsoc-weather-c84d71a9
+  STORAGE_ACCOUNT: dsocreportsc84d71a9
   STORAGE_CONTAINER: security-reports
 
 jobs:
